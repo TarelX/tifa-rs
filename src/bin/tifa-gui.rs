@@ -291,7 +291,7 @@ fn main() -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([680.0, 660.0])
         .with_min_inner_size([560.0, 560.0])
-        .with_title("Ti_FA");
+        .with_title("Ti_FA   vx:M78ATMSL");
     if let Some(icon) = icon {
         viewport = viewport.with_icon(icon);
     }
@@ -601,6 +601,10 @@ impl eframe::App for App {
             .show(ctx, |ui| {
                 // ---- header ----
                 ui.horizontal(|ui| {
+                    // Center the title against the window width; status floats right.
+                    let total = ui.available_width();
+                    let pad = (total / 2.0 - 32.0).max(0.0);
+                    ui.allocate_space(egui::vec2(pad, 1.0));
                     ui.label(egui::RichText::new("Ti_FA").size(20.0).color(TEXT));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if self.running {
@@ -798,12 +802,16 @@ impl eframe::App for App {
                         .inner_margin(egui::Margin::same(8))
                         .show(ui, |ui| {
                             egui::ScrollArea::vertical()
+                                .id_salt("paste_scroll")
                                 .max_height(110.0)
-                                .auto_shrink([false, true])
+                                .min_scrolled_height(110.0)
+                                .auto_shrink([false, false])
+                                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
                                 .show(ui, |ui| {
+                                    let w = ui.available_width();
                                     ui.add(
                                         egui::TextEdit::multiline(&mut self.lyrics)
-                                            .desired_width(f32::INFINITY)
+                                            .desired_width(w)
                                             .desired_rows(5)
                                             .frame(false)
                                             .hint_text(
@@ -842,8 +850,11 @@ impl eframe::App for App {
                         .inner_margin(egui::Margin::same(8))
                         .show(ui, |ui| {
                             egui::ScrollArea::vertical()
+                                .id_salt("result_scroll")
                                 .max_height(110.0)
-                                .auto_shrink([false, true])
+                                .min_scrolled_height(110.0)
+                                .auto_shrink([false, false])
+                                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
                                 .show(ui, |ui| {
                                     if self.result_text.is_empty() {
                                         ui.label(
@@ -852,9 +863,10 @@ impl eframe::App for App {
                                                 .color(FAINT),
                                         );
                                     } else {
+                                        let w = ui.available_width();
                                         ui.add(
                                             egui::TextEdit::multiline(&mut self.result_text.as_str())
-                                                .desired_width(f32::INFINITY)
+                                                .desired_width(w)
                                                 .frame(false)
                                                 .font(egui::TextStyle::Monospace)
                                                 .text_color(DIM),
