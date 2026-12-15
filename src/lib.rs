@@ -7,6 +7,7 @@ pub mod g2p;
 pub mod g2p_types;
 pub mod infer;
 pub mod levenshtein;
+pub mod lyrics;
 pub mod metrics;
 pub mod onnx;
 pub mod textgrid;

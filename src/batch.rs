@@ -171,6 +171,17 @@ pub fn process_sample(
         std::fs::create_dir_all(parent)?;
     }
     std::fs::write(&out_path, textgrid)?;
+
+    // Lyric timing exports: enhanced LRC + structured JSON.
+    if !output.timed_tokens.is_empty() {
+        let (lines, _leftover) = crate::lyrics::match_lines(&text, &output.timed_tokens);
+        let lrc = crate::lyrics::write_lrc(&lines);
+        if !lrc.is_empty() {
+            std::fs::write(output_dir.join(format!("{identifier}.lrc")), lrc)?;
+        }
+        let json = crate::lyrics::write_json(&lines, &output.timed_tokens, output.duration);
+        std::fs::write(output_dir.join(format!("{identifier}.json")), json)?;
+    }
     Ok(Some(output))
 }
 

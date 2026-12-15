@@ -15,6 +15,7 @@ use crate::dp::{normalize_scores, select_sample, ScoringInput};
 use crate::encoding::{encode_paths, EncodedGrids, OovHandling};
 use crate::g2p::G2PPipeline;
 use crate::onnx::OnnxDeployment;
+use crate::lyrics::TimedToken;
 use crate::textgrid::{assemble_textgrid, write_textgrid, Assembly, SampleResult, SkipHandling};
 use crate::viterbi::{decode_flat_single, gap_allowed_from_groups};
 use crate::vocabulary::Vocabulary;
@@ -42,6 +43,10 @@ pub struct WordScoreRecord {
 pub struct SampleOutput {
     pub identifier: String,
     pub textgrid: Option<String>,
+    /// Aligned lyric tokens from the `texts` tier (empty marks excluded).
+    pub timed_tokens: Vec<TimedToken>,
+    /// Total audio duration in seconds, aligned-output basis.
+    pub duration: f64,
     pub agreement: f32,
     pub confidence: f32,
     pub determinacy: f32,
@@ -307,6 +312,8 @@ pub fn infer_one(
         return Ok(SampleOutput {
             identifier: identifier.into(),
             textgrid: None,
+            timed_tokens: Vec::new(),
+            duration: 0.0,
             agreement: 0.0,
             confidence: 0.0,
             determinacy: 0.0,
@@ -384,8 +391,21 @@ pub fn infer_one(
             ));
         }
     }
+    let mut timed_tokens = Vec::new();
+    let mut duration = total_duration as f64;
     let textgrid = match assemble_textgrid(&result, options.skip_handling) {
-        Assembly::Written { tiers, xmax } => Some(write_textgrid(&tiers, xmax, &options.fill)),
+        Assembly::Written { tiers, xmax } => {
+            duration = xmax;
+            if let Some(texts) = tiers.iter().find(|t| t.name == "texts") {
+                timed_tokens = texts
+                    .intervals
+                    .iter()
+                    .filter(|iv| !iv.mark.is_empty())
+                    .map(|iv| TimedToken { text: iv.mark.clone(), start: iv.xmin, end: iv.xmax })
+                    .collect();
+            }
+            Some(write_textgrid(&tiers, xmax, &options.fill))
+        }
         Assembly::Dropped => None,
     };
     // Reference-free metrics on frames spans + similarity matrix.
@@ -429,6 +449,8 @@ pub fn infer_one(
     Ok(SampleOutput {
         identifier: identifier.into(),
         textgrid,
+        timed_tokens,
+        duration,
         agreement,
         confidence,
         determinacy,
