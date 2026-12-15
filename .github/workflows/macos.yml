@@ -19,11 +19,16 @@ jobs:
       - name: Build (CLI + GUI)
         run: cargo build --release
 
-      - name: Fetch ONNX Runtime dylib (same source/version as the Windows package)
+      - name: Fetch ONNX Runtime dylib (official release binary)
         run: |
-          python3 -m venv /tmp/ortenv
-          /tmp/ortenv/bin/pip install -q onnxruntime  # unpinned: load-dynamic is API-compatible across ORT versions
-          DYLIB=$(find /tmp/ortenv -name "libonnxruntime*.dylib" ! -name "*providers*" | head -1)
+          # Runner python is bleeding-edge (3.15) with no onnxruntime wheels;
+          # download the official prebuilt osx-arm64 release instead.
+          TAG=$(curl -s https://api.github.com/repos/microsoft/onnxruntime/releases/latest | python3 -c "import json,sys; print(json.load(sys.stdin)['tag_name'])")
+          VER=${TAG#v}
+          echo "onnxruntime release: $VER"
+          curl -sL -o /tmp/ort.tgz "https://github.com/microsoft/onnxruntime/releases/download/v${VER}/onnxruntime-osx-arm64-${VER}.tgz"
+          mkdir -p /tmp/ortx && tar xzf /tmp/ort.tgz -C /tmp/ortx
+          DYLIB=$(find /tmp/ortx -name "libonnxruntime*.dylib" ! -name "*providers*" | head -1)
           test -n "$DYLIB" || { echo "dylib not found"; exit 1; }
           mkdir -p build/ort
           cp "$DYLIB" build/ort/libonnxruntime.dylib
