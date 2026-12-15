@@ -158,7 +158,46 @@ enum Event {
     SetupError(String),
     Log(String),
     JobDone { ok: usize, skipped: usize, total: usize },
+    Results(String),
     JobError(String),
+}
+
+/// Gather .lrc files in `output_dir` written since the job started.
+/// Single result is returned bare; multiple are concatenated with headers.
+fn collect_results(output_dir: &std::path::Path, since: std::time::SystemTime) -> String {
+    let mut items: Vec<(String, String)> = Vec::new();
+    let margin = since - std::time::Duration::from_secs(2);
+    if let Ok(rd) = std::fs::read_dir(output_dir) {
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if path.extension().is_some_and(|e| e == "lrc") {
+                let fresh = entry
+                    .metadata()
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .is_some_and(|t| t >= margin);
+                if !fresh {
+                    continue;
+                }
+                if let Ok(content) = std::fs::read_to_string(&path) {
+                    let stem = path
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                    items.push((stem, content));
+                }
+            }
+        }
+    }
+    items.sort();
+    if items.len() == 1 {
+        return items[0].1.clone();
+    }
+    items
+        .iter()
+        .map(|(stem, c)| format!("【{stem}】\n{c}"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn worker(model_dir: PathBuf, job_rx: Receiver<Job>, event_tx: Sender<Event>) {
@@ -197,6 +236,7 @@ fn worker(model_dir: PathBuf, job_rx: Receiver<Job>, event_tx: Sender<Event>) {
         let log = |line: String| {
             let _ = tx.send(Event::Log(line));
         };
+        let job_start = std::time::SystemTime::now();
         let result = match &job.inline_text {
             Some(text) => run_single_job(
                 &setup,
@@ -221,6 +261,10 @@ fn worker(model_dir: PathBuf, job_rx: Receiver<Job>, event_tx: Sender<Event>) {
         };
         match result {
             Ok(r) => {
+                let results = collect_results(&job.output, job_start);
+                if !results.is_empty() {
+                    let _ = tx.send(Event::Results(results));
+                }
                 let _ = tx.send(Event::JobDone { ok: r.ok, skipped: r.skipped, total: r.total });
             }
             Err(e) => {
@@ -289,6 +333,7 @@ fn main() -> eframe::Result<()> {
                 running: false,
                 log: Vec::new(),
                 last_result: None,
+                result_text: String::new(),
             }))
         }),
     )
@@ -351,6 +396,7 @@ struct App {
     running: bool,
     log: Vec<String>,
     last_result: Option<(usize, usize, usize)>,
+    result_text: String,
 }
 
 impl App {
@@ -384,11 +430,11 @@ impl App {
 
     fn log_color(line: &str) -> egui::Color32 {
         let t = line.trim_start();
-        if t.starts_with("ok") || t.starts_with("完成") || t.starts_with("模型加载完成") {
+        if t.starts_with("完成") || t.starts_with("ok") {
             ACCENT
-        } else if t.starts_with("skip") || t.starts_with("warning") || t.starts_with("警告") {
+        } else if t.starts_with("跳过") || t.starts_with("警告") || t.starts_with("skip") || t.starts_with("warning") {
             WARN
-        } else if t.starts_with("error") || t.starts_with("出错") || t.starts_with("任务出错") || t.contains("失败") {
+        } else if t.starts_with("出错") || t.starts_with("error") || t.contains("失败") {
             ERR
         } else {
             DIM
@@ -415,6 +461,7 @@ impl App {
         };
         self.running = true;
         self.last_result = None;
+        self.result_text.clear();
         if inline_text.is_some() {
             self.log.push(format!("开始处理(粘贴歌词模式): {}", input.display()));
         } else {
@@ -485,6 +532,9 @@ impl eframe::App for App {
                     self.setup_error = Some(e);
                 }
                 Event::Log(line) => self.log.push(line),
+                Event::Results(text) => {
+                    self.result_text = text;
+                }
                 Event::JobDone { ok, skipped, total } => {
                     self.running = false;
                     self.last_result = Some((ok, skipped, total));
@@ -726,43 +776,93 @@ impl eframe::App for App {
                 let _ = zone_response;
                 ui.add_space(12.0);
 
-                // ---- paste lyrics ----
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("对齐文本").size(13.0).color(TEXT));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let n = self.lyrics.chars().count();
-                        ui.label(egui::RichText::new(format!("{n} 字")).size(11.0).color(FAINT));
-                    });
-                });
-                ui.add_space(2.0);
+                // ---- paste lyrics + results, side by side ----
                 let paste_warn = !self.lyrics.trim().is_empty()
                     && !self.input.trim().is_empty()
                     && PathBuf::from(self.input.trim()).is_dir();
-                egui::Frame::new()
-                    .fill(INSET)
-                    .stroke(egui::Stroke::new(1.0, BORDER))
-                    .corner_radius(8)
-                    .inner_margin(egui::Margin::same(8))
-                    .show(ui, |ui| {
-                        egui::ScrollArea::vertical()
-                            .max_height(110.0)
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                ui.add(
-                                    egui::TextEdit::multiline(&mut self.lyrics)
-                                        .desired_width(f32::INFINITY)
-                                        .desired_rows(5)
-                                        .frame(false)
-                                        .hint_text(
-                                            egui::RichText::new(
-                                                "粘贴与音频对应的文稿,按行分行…(可选;留空则使用音频旁的同名 .txt)",
-                                            )
-                                            .color(FAINT)
-                                            .size(12.5),
-                                        ),
-                                );
-                            });
+                ui.columns(2, |cols| {
+                    // left: paste input
+                    let ui = &mut cols[0];
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("对齐文本").size(13.0).color(TEXT));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let n = self.lyrics.chars().count();
+                            ui.label(egui::RichText::new(format!("{n} 字")).size(11.0).color(FAINT));
+                        });
                     });
+                    ui.add_space(2.0);
+                    egui::Frame::new()
+                        .fill(INSET)
+                        .stroke(egui::Stroke::new(1.0, BORDER))
+                        .corner_radius(8)
+                        .inner_margin(egui::Margin::same(8))
+                        .show(ui, |ui| {
+                            egui::ScrollArea::vertical()
+                                .max_height(110.0)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    ui.add(
+                                        egui::TextEdit::multiline(&mut self.lyrics)
+                                            .desired_width(f32::INFINITY)
+                                            .desired_rows(5)
+                                            .frame(false)
+                                            .hint_text(
+                                                egui::RichText::new(
+                                                    "粘贴文稿,按行分行…(可选;留空则用音频旁的同名 .txt)",
+                                                )
+                                                .color(FAINT)
+                                                .size(12.5),
+                                            ),
+                                    );
+                                });
+                        });
+
+                    // right: alignment result
+                    let ui = &mut cols[1];
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("对齐结果").size(13.0).color(TEXT));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if !self.result_text.is_empty()
+                                && ui
+                                    .add(egui::Button::new(
+                                        egui::RichText::new("复制结果").size(11.5).color(ACCENT_HI),
+                                    ))
+                                    .clicked()
+                            {
+                                ui.ctx().copy_text(self.result_text.clone());
+                                self.log.push("结果已复制到剪贴板".into());
+                            }
+                        });
+                    });
+                    ui.add_space(2.0);
+                    egui::Frame::new()
+                        .fill(INSET)
+                        .stroke(egui::Stroke::new(1.0, BORDER))
+                        .corner_radius(8)
+                        .inner_margin(egui::Margin::same(8))
+                        .show(ui, |ui| {
+                            egui::ScrollArea::vertical()
+                                .max_height(110.0)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    if self.result_text.is_empty() {
+                                        ui.label(
+                                            egui::RichText::new("对齐完成后显示 LRC 结果")
+                                                .size(12.0)
+                                                .color(FAINT),
+                                        );
+                                    } else {
+                                        ui.add(
+                                            egui::TextEdit::multiline(&mut self.result_text.as_str())
+                                                .desired_width(f32::INFINITY)
+                                                .frame(false)
+                                                .font(egui::TextStyle::Monospace)
+                                                .text_color(DIM),
+                                        );
+                                    }
+                                });
+                        });
+                });
                 if paste_warn {
                     ui.label(
                         egui::RichText::new("注意:粘贴文本只在单个音频文件时生效,文件夹批量模式将被忽略")

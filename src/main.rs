@@ -225,7 +225,7 @@ fn main() -> Result<()> {
         cli.stat,
         &OutputFormats::parse(&cli.formats),
         |line| {
-            if line.starts_with("error") || line.starts_with("skip") || line.starts_with("warning") {
+            if line.starts_with("出错") || line.starts_with("跳过") || line.starts_with("警告") {
                 eprintln!("{line}");
             } else {
                 println!("{line}");

@@ -131,7 +131,7 @@ pub fn process_sample(
     log: &mut dyn FnMut(String),
 ) -> Result<Option<SampleOutput>> {
     let Some(transcript_path) = find_transcript(input_dir, identifier) else {
-        log(format!("skip    {identifier}: no transcript (.txt/.lab) found"));
+        log(format!("跳过 {identifier}:未找到同名歌词文件(.txt/.lab)"));
         return Ok(None);
     };
     let text = std::fs::read_to_string(&transcript_path)
@@ -153,19 +153,19 @@ pub fn run_single_text(
     log: &mut dyn FnMut(String),
 ) -> Result<Option<SampleOutput>> {
     if text.trim().is_empty() {
-        log(format!("skip    {identifier}: empty transcript"));
+        log(format!("跳过 {identifier}:歌词文本为空"));
         return Ok(None);
     }
 
     let grids = match encode_text(&setup.pipeline, &setup.vocabulary, text, options) {
         Ok(g) => g,
         Err(e) => {
-            log(format!("skip    {identifier}: {e:#}"));
+            log(format!("跳过 {identifier}:歌词编码失败({e:#})"));
             return Ok(None);
         }
     };
     if grids.candidates.is_empty() {
-        log(format!("skip    {identifier}: no valid words after encoding"));
+        log(format!("跳过 {identifier}:歌词编码后无有效内容"));
         return Ok(None);
     }
 
@@ -179,7 +179,7 @@ pub fn run_single_text(
         identifier,
     )?;
     for warning in &output.warnings {
-        log(format!("warning {identifier}: {warning}"));
+        log(format!("警告 {identifier}:{warning}"));
     }
     let Some(textgrid) = output.textgrid.clone() else {
         return Ok(None);
@@ -304,15 +304,15 @@ pub fn run_batch_formats(
                 if let Some(scores) = score_json(&output) {
                     score_records.push(scores);
                 }
-                log(format!("ok      {identifier} (agreement {:.3})", output.agreement));
+                log(format!("完成 {identifier}(一致度 {:.3})", output.agreement));
             }
             Ok(None) => {
                 n_skipped += 1;
-                log(format!("skip    {identifier}"));
+                log(format!("跳过 {identifier}"));
             }
             Err(e) => {
                 n_skipped += 1;
-                log(format!("error   {identifier}: {e:#}"));
+                log(format!("出错 {identifier}:{e:#}"));
             }
         }
     }
@@ -399,15 +399,15 @@ pub fn run_single_job(
             if let Some(scores) = score_json(&output) {
                 score_records.push(scores);
             }
-            log(format!("ok      {identifier} (agreement {:.3})", output.agreement));
+            log(format!("完成 {identifier}(一致度 {:.3})", output.agreement));
         }
         Ok(None) => {
             n_skipped += 1;
-            log(format!("skip    {identifier}"));
+            log(format!("跳过 {identifier}"));
         }
         Err(e) => {
             n_skipped += 1;
-            log(format!("error   {identifier}: {e:#}"));
+            log(format!("出错 {identifier}:{e:#}"));
         }
     }
     if write_stats && !stats.is_empty() {

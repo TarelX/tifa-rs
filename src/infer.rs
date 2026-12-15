@@ -386,7 +386,7 @@ pub fn infer_one(
     for (i, &(s, e)) in result.spans.iter().enumerate() {
         if s >= e {
             warnings.push(format!(
-                "Skipped state encountered in '{identifier}', idx {i}: {} [{s:.3}, {e:.3}]",
+                "第 {i} 个音素({})未分配到时长,已在输出中省略",
                 result.phonemes.get(i).cloned().unwrap_or_default()
             ));
         }
