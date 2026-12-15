@@ -23,7 +23,7 @@ jobs:
         run: |
           # Runner python is bleeding-edge (3.15) with no onnxruntime wheels;
           # download the official prebuilt osx-arm64 release instead.
-          TAG=$(curl -s https://api.github.com/repos/microsoft/onnxruntime/releases/latest | python3 -c "import json,sys; print(json.load(sys.stdin)['tag_name'])")
+          TAG=$(curl -s -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/repos/microsoft/onnxruntime/releases/latest | python3 -c "import json,sys; print(json.load(sys.stdin)['tag_name'])")
           VER=${TAG#v}
           echo "onnxruntime release: $VER"
           curl -sL -o /tmp/ort.tgz "https://github.com/microsoft/onnxruntime/releases/download/v${VER}/onnxruntime-osx-arm64-${VER}.tgz"
