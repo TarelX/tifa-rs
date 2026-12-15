@@ -1,4 +1,4 @@
-#![windows_subsystem = "windows"]
+#![cfg_attr(windows, windows_subsystem = "windows")]
 //! tifa-gui — windowed forced alignment tool for non-technical users.
 //!
 //! Architecture: a long-lived worker thread owns all ONNX/G2P state;
@@ -353,11 +353,19 @@ fn main() -> eframe::Result<()> {
 
 fn install_cjk_font(ctx: &egui::Context) {
     let candidates = [
+        // Windows
         "C:/Windows/Fonts/msyh.ttc",
         "C:/Windows/Fonts/msyh.ttf",
         "C:/Windows/Fonts/simhei.ttf",
         "C:/Windows/Fonts/simsun.ttc",
         "C:/Windows/Fonts/Deng.ttf",
+        // macOS
+        "/System/Library/Fonts/PingFang.ttc",
+        "/System/Library/Fonts/Hiragino Sans GB.ttc",
+        "/System/Library/Fonts/STHeiti Medium.ttc",
+        // Linux
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
     ];
     for path in candidates {
         if let Ok(bytes) = std::fs::read(path) {
@@ -436,7 +444,11 @@ impl App {
         {
             let _ = std::process::Command::new("explorer.exe").arg(path).spawn();
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            let _ = std::process::Command::new("open").arg(path).spawn();
+        }
+        #[cfg(all(not(windows), not(target_os = "macos")))]
         {
             let _ = std::process::Command::new("xdg-open").arg(path).spawn();
         }

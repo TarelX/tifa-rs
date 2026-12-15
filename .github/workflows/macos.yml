@@ -1,0 +1,82 @@
+name: macOS build
+
+on:
+  push:
+    branches: [master, main]
+  workflow_dispatch:
+
+env:
+  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+jobs:
+  build:
+    runs-on: macos-14 # Apple Silicon (arm64)
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build (CLI + GUI)
+        run: cargo build --release
+
+      - name: Fetch ONNX Runtime dylib (same source/version as the Windows package)
+        run: |
+          python3 -m venv /tmp/ortenv
+          /tmp/ortenv/bin/pip install -q onnxruntime==1.32.0
+          DYLIB=$(find /tmp/ortenv -name "libonnxruntime*.dylib" ! -name "*providers*" | head -1)
+          test -n "$DYLIB" || { echo "dylib not found"; exit 1; }
+          mkdir -p build/ort
+          cp "$DYLIB" build/ort/libonnxruntime.dylib
+          ls -la build/ort/
+
+      - name: Fetch model from release asset (one-time manual upload, see ci/README)
+        run: |
+          mkdir -p build/model
+          if gh release download model-v1 -p "model.zip" --clobber --dir /tmp/modeldl 2>/dev/null; then
+            unzip -q /tmp/modeldl/model.zip -d build/model_tmp
+            # accept either model/ folder inside zip or loose files
+            if [ -d build/model_tmp/model ]; then mv build/model_tmp/model build/model/model; else mv build/model_tmp build/model/model; fi
+            echo "model present: $(ls build/model/model | head -3 | tr '\n' ' ')"
+          else
+            echo "::warning::model.zip release asset missing - bundle will ship WITHOUT model; smoke test skipped"
+          fi
+
+      - name: Smoke test CLI on real macOS (only when model present)
+        run: |
+          if [ -f build/model/model/model.onnx ]; then
+            cp build/ort/libonnxruntime.dylib target/release/ 2>/dev/null || true
+            mkdir -p /tmp/smoke && cp tests/fixture/zh02.wav tests/fixture/zh02.txt /tmp/smoke/
+            ./target/release/tifa /tmp/smoke/zh02.wav -m build/model/model -o /tmp/smoke/out -l zh -L en --formats lrc
+            test -f /tmp/smoke/out/zh02.lrc && echo "== smoke LRC ==" && cat /tmp/smoke/out/zh02.lrc
+          else
+            echo "skipped (no model)"
+          fi
+
+      - name: Assemble Ti_FA.app
+        run: |
+          APP=build/dist/Ti_FA.app/Contents
+          mkdir -p "$APP/MacOS" "$APP/Resources"
+          cp target/release/Ti_FA "$APP/MacOS/Ti_FA"
+          cp build/ort/libonnxruntime.dylib "$APP/MacOS/"
+          cp ci/Info.plist "$APP/Info.plist"
+          if [ -d build/model/model ]; then cp -R build/model/model "$APP/MacOS/model"; fi
+          # icon: png -> icns via built-in macOS tools
+          mkdir -p /tmp/icon.iconset
+          for sz in 16 32 128 256 512; do
+            sips -z $sz $sz pic/tifa.png --out "/tmp/icon.iconset/icon_${sz}x${sz}.png" >/dev/null
+          done
+          sips -z 512 512 pic/tifa.png --out /tmp/icon.iconset/icon_256x256@2x.png >/dev/null
+          sips -z 1024 1024 pic/tifa.png --out /tmp/icon.iconset/icon_512x512@2x.png >/dev/null 2>&1 || cp pic/tifa.png /tmp/icon.iconset/icon_512x512@2x.png
+          iconutil -c icns /tmp/icon.iconset -o "$APP/Resources/tifa.icns" || echo "icon step failed (non-fatal)"
+          cp ci/README-mac.txt build/dist/README-mac.txt 2>/dev/null || true
+
+      - name: Package zip
+        run: |
+          cd build/dist
+          ditto -c -k --sequesterRsrc Ti_FA.app Ti_FA-mac.zip
+          ls -la Ti_FA-mac.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ti_FA-mac
+          path: build/dist/Ti_FA-mac.zip
