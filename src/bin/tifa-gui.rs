@@ -542,7 +542,13 @@ impl eframe::App for App {
                 Event::SetupError(e) => {
                     self.setup_error = Some(e);
                 }
-                Event::Log(line) => self.log.push(line),
+                Event::Log(line) => {
+                    // Zero-duration phoneme notices are diagnostic noise for end users;
+                    // output is still correct. CLI keeps them for troubleshooting.
+                    if !line.contains("未分配到时长") {
+                        self.log.push(line);
+                    }
+                }
                 Event::Results(text) => {
                     self.result_text = text;
                 }
