@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::Parser;
-use tifa::batch::{run_batch, setup, BatchConfig};
+use tifa::batch::{run_batch_formats, setup, BatchConfig, OutputFormats};
 use tifa::encoding::OovHandling;
 use tifa::textgrid::SkipHandling;
 
@@ -51,6 +51,10 @@ struct Cli {
     /// Fill gaps in all TextGrid tiers with this label.
     #[arg(long = "fill", default_value = "")]
     fill: String,
+
+    /// Comma-separated output formats: textgrid,lrc,json or all.
+    #[arg(long = "formats", default_value = "textgrid,lrc,json")]
+    formats: String,
 
     /// Comma-separated audio extensions to scan in directory mode.
     /// Note: opus is not supported by the symphonia decode backend (v1).
@@ -212,13 +216,14 @@ fn main() -> Result<()> {
         .filter(|s| !s.is_empty())
         .collect();
 
-    let result = run_batch(
+    let result = run_batch_formats(
         &setup,
         &setup.options.clone(),
         &input_path,
         &output_dir,
         &exts,
         cli.stat,
+        &OutputFormats::parse(&cli.formats),
         |line| {
             if line.starts_with("error") || line.starts_with("skip") || line.starts_with("warning") {
                 eprintln!("{line}");

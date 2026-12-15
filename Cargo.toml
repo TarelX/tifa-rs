@@ -17,3 +17,10 @@ serde_json = "1.0.157"
 serde_yaml = "0.9.34"
 symphonia = { version = "0.6", features = ["all"] }
 thiserror = "2.0.21"
+
+[[bin]]
+name = "Ti_FA"
+path = "src/bin/tifa-gui.rs"
+
+[build-dependencies]
+embed-resource = "3"

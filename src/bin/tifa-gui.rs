@@ -1,3 +1,4 @@
+#![windows_subsystem = "windows"]
 //! tifa-gui — windowed forced alignment tool for non-technical users.
 //!
 //! Architecture: a long-lived worker thread owns all ONNX/G2P state;
@@ -8,7 +9,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::thread;
 
 use eframe::egui;
-use tifa::batch::{run_batch, run_single_job, setup, BatchConfig};
+use tifa::batch::{run_batch_formats, run_single_job, setup, BatchConfig, OutputFormats};
 use tifa::encoding::OovHandling;
 use tifa::textgrid::SkipHandling;
 
@@ -149,6 +150,7 @@ struct Job {
     primary_lang: String,
     extended_langs: Vec<String>,
     inline_text: Option<String>,
+    formats: OutputFormats,
 }
 
 enum Event {
@@ -203,9 +205,19 @@ fn worker(model_dir: PathBuf, job_rx: Receiver<Job>, event_tx: Sender<Event>) {
                 text,
                 &job.output,
                 job.stat,
+                &job.formats,
                 log,
             ),
-            None => run_batch(&setup, &options, &job.input, &job.output, &job.exts, job.stat, log),
+            None => run_batch_formats(
+                &setup,
+                &options,
+                &job.input,
+                &job.output,
+                &job.exts,
+                job.stat,
+                &job.formats,
+                log,
+            ),
         };
         match result {
             Ok(r) => {
@@ -229,13 +241,17 @@ fn main() -> eframe::Result<()> {
     let (event_tx, event_rx) = channel::<Event>();
     thread::spawn(move || worker(model_dir, job_rx, event_tx));
 
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([680.0, 660.0])
-            .with_min_inner_size([560.0, 560.0])
-            .with_title("tifa 文字定位"),
-        ..Default::default()
-    };
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../pic/tifa.png"))
+        .ok()
+        .map(std::sync::Arc::new);
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([680.0, 660.0])
+        .with_min_inner_size([560.0, 560.0])
+        .with_title("Ti_FA");
+    if let Some(icon) = icon {
+        viewport = viewport.with_icon(icon);
+    }
+    let options = eframe::NativeOptions { viewport, ..Default::default() };
     eframe::run_native(
         "tifa",
         options,
@@ -262,6 +278,9 @@ fn main() -> eframe::Result<()> {
                 custom_output: false,
                 stat: false,
                 fill: String::new(),
+                fmt_lrc: true,
+                fmt_json: false,
+                fmt_textgrid: false,
                 primary_lang: "zh".to_string(),
                 extended: "en".to_string(),
                 lyrics: preset_lyrics,
@@ -321,6 +340,9 @@ struct App {
     custom_output: bool,
     stat: bool,
     fill: String,
+    fmt_lrc: bool,
+    fmt_json: bool,
+    fmt_textgrid: bool,
     primary_lang: String,
     extended: String,
     lyrics: String,
@@ -386,6 +408,11 @@ impl App {
             .collect();
         let inline_text =
             if self.paste_mode() { Some(self.lyrics.clone()) } else { None };
+        let formats = OutputFormats {
+            textgrid: self.fmt_textgrid,
+            lrc: self.fmt_lrc || (!self.fmt_json && !self.fmt_textgrid),
+            json: self.fmt_json,
+        };
         self.running = true;
         self.last_result = None;
         if inline_text.is_some() {
@@ -402,6 +429,7 @@ impl App {
             primary_lang: self.primary_lang.clone(),
             extended_langs: extended,
             inline_text,
+            formats,
         });
     }
 }
@@ -446,9 +474,12 @@ impl eframe::App for App {
                 Event::SetupDone(warnings) => {
                     self.ready = true;
                     for w in warnings {
-                        self.log.push(format!("warning: {w}"));
+                        // v1-scope converter notices are noise for end users;
+                        // japanese/cantonese input still errors visibly per sample.
+                        if !w.contains("not supported in Rust port") {
+                            self.log.push(format!("warning: {w}"));
+                        }
                     }
-                    self.log.push("模型加载完成,可以开始".into());
                 }
                 Event::SetupError(e) => {
                     self.setup_error = Some(e);
@@ -520,8 +551,7 @@ impl eframe::App for App {
             .show(ctx, |ui| {
                 // ---- header ----
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("tifa 文字定位").size(20.0).color(TEXT));
-                    ui.label(egui::RichText::new("找到音频所对应的逐字时间").size(11.5).color(FAINT));
+                    ui.label(egui::RichText::new("Ti_FA").size(20.0).color(TEXT));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if self.running {
                             ui.spinner();
@@ -771,6 +801,12 @@ impl eframe::App for App {
                             .desired_width(42.0)
                             .hint_text("空"),
                     );
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new("输出格式").size(12.0).color(DIM));
+                    ui.checkbox(&mut self.fmt_lrc, egui::RichText::new("LRC 歌词").size(12.5));
+                    ui.checkbox(&mut self.fmt_json, egui::RichText::new("JSON 逐字").size(12.5));
+                    ui.checkbox(&mut self.fmt_textgrid, egui::RichText::new("TextGrid").size(12.5));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
                             .add(egui::Button::new(egui::RichText::new("输出目录…").size(11.5).color(DIM)))

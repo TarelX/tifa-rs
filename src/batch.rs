@@ -119,6 +119,7 @@ fn find_transcript(input_dir: &Path, identifier: &str) -> Option<PathBuf> {
     None
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn process_sample(
     identifier: &str,
     audio_path: &Path,
@@ -126,6 +127,7 @@ pub fn process_sample(
     output_dir: &Path,
     setup: &Setup,
     options: &InferOptions,
+    formats: &OutputFormats,
     log: &mut dyn FnMut(String),
 ) -> Result<Option<SampleOutput>> {
     let Some(transcript_path) = find_transcript(input_dir, identifier) else {
@@ -134,7 +136,7 @@ pub fn process_sample(
     };
     let text = std::fs::read_to_string(&transcript_path)
         .with_context(|| format!("reading {}", transcript_path.display()))?;
-    run_single_text(identifier, audio_path, &text, output_dir, setup, options, log)
+    run_single_text(identifier, audio_path, &text, output_dir, setup, options, formats, log)
 }
 
 /// Align one audio file against transcript text passed directly (no .txt
@@ -147,6 +149,7 @@ pub fn run_single_text(
     output_dir: &Path,
     setup: &Setup,
     options: &InferOptions,
+    formats: &OutputFormats,
     log: &mut dyn FnMut(String),
 ) -> Result<Option<SampleOutput>> {
     if text.trim().is_empty() {
@@ -181,23 +184,62 @@ pub fn run_single_text(
     let Some(textgrid) = output.textgrid.clone() else {
         return Ok(None);
     };
-    let out_path = output_dir.join(format!("{identifier}.TextGrid"));
-    if let Some(parent) = out_path.parent() {
-        std::fs::create_dir_all(parent)?;
+    if formats.textgrid {
+        let out_path = output_dir.join(format!("{identifier}.TextGrid"));
+        if let Some(parent) = out_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&out_path, textgrid)?;
     }
-    std::fs::write(&out_path, textgrid)?;
 
-    // Lyric timing exports: enhanced LRC + structured JSON.
-    if !output.timed_tokens.is_empty() {
-        let (lines, _leftover) = crate::lyrics::match_lines(&text, &output.timed_tokens);
+    // Lyric timing exports: standard LRC + structured JSON.
+    if !output.timed_tokens.is_empty() && (formats.lrc || formats.json) {
+        let (lines, _leftover) = crate::lyrics::match_lines(text, &output.timed_tokens);
         let lrc = crate::lyrics::write_lrc(&lines);
-        if !lrc.is_empty() {
+        if formats.lrc && !lrc.is_empty() {
             std::fs::write(output_dir.join(format!("{identifier}.lrc")), lrc)?;
         }
-        let json = crate::lyrics::write_json(&lines, &output.timed_tokens, output.duration);
-        std::fs::write(output_dir.join(format!("{identifier}.json")), json)?;
+        if formats.json {
+            let json = crate::lyrics::write_json(&lines, &output.timed_tokens, output.duration);
+            std::fs::write(output_dir.join(format!("{identifier}.json")), json)?;
+        }
     }
     Ok(Some(output))
+}
+
+/// Which output files to write per sample.
+#[derive(Clone, Copy)]
+pub struct OutputFormats {
+    pub textgrid: bool,
+    pub lrc: bool,
+    pub json: bool,
+}
+
+impl Default for OutputFormats {
+    fn default() -> Self {
+        Self { textgrid: true, lrc: true, json: true }
+    }
+}
+
+impl OutputFormats {
+    /// Parse a comma-separated list like `textgrid,lrc,json`.
+    pub fn parse(spec: &str) -> Self {
+        let mut f = Self { textgrid: false, lrc: false, json: false };
+        for part in spec.split(',').map(|s| s.trim().to_lowercase()) {
+            match part.as_str() {
+                "textgrid" => f.textgrid = true,
+                "lrc" => f.lrc = true,
+                "json" => f.json = true,
+                "all" => {
+                    f.textgrid = true;
+                    f.lrc = true;
+                    f.json = true;
+                }
+                _ => {}
+            }
+        }
+        f
+    }
 }
 
 pub struct BatchResult {
@@ -214,6 +256,21 @@ pub fn run_batch(
     output_dir: &Path,
     input_exts: &[String],
     write_stats: bool,
+    mut log: impl FnMut(String),
+) -> Result<BatchResult> {
+    run_batch_formats(setup, options, input, output_dir, input_exts, write_stats, &OutputFormats::default(), &mut log)
+}
+
+/// run_batch with explicit output-format selection.
+#[allow(clippy::too_many_arguments)]
+pub fn run_batch_formats(
+    setup: &Setup,
+    options: &InferOptions,
+    input: &Path,
+    output_dir: &Path,
+    input_exts: &[String],
+    write_stats: bool,
+    formats: &OutputFormats,
     mut log: impl FnMut(String),
 ) -> Result<BatchResult> {
     let input_dir = if input.is_dir() {
@@ -237,6 +294,7 @@ pub fn run_batch(
             output_dir,
             setup,
             options,
+            formats,
             &mut log,
         );
         match result {
@@ -305,6 +363,7 @@ fn score_json(output: &SampleOutput) -> Option<serde_json::Value> {
 
 /// Single-sample job with inline transcript text (GUI paste mode).
 /// Writes TextGrid/LRC/JSON plus optional statistics, mirroring run_batch.
+#[allow(clippy::too_many_arguments)]
 pub fn run_single_job(
     setup: &Setup,
     options: &InferOptions,
@@ -312,6 +371,7 @@ pub fn run_single_job(
     text: &str,
     output_dir: &Path,
     write_stats: bool,
+    formats: &OutputFormats,
     mut log: impl FnMut(String),
 ) -> Result<BatchResult> {
     std::fs::create_dir_all(output_dir)?;
@@ -326,6 +386,7 @@ pub fn run_single_job(
         output_dir,
         setup,
         options,
+        formats,
         &mut log,
     );
     let (mut n_ok, mut n_skipped) = (0usize, 0usize);
