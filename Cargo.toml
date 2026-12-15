@@ -1,0 +1,17 @@
+[package]
+name = "tifa"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+ndarray = "0.17.2"
+ort = { version = "2.0.0-rc.15", features = ["load-dynamic", "directml"] }
+rayon = "1.12.0"
+rubato = { version = "0.16", features = ["fft_resampler"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1.0.157"
+serde_yaml = "0.9.34"
+symphonia = { version = "0.6", features = ["all"] }
+thiserror = "2.0.21"
