@@ -224,6 +224,7 @@ fn main() -> Result<()> {
         &exts,
         cli.stat,
         &OutputFormats::parse(&cli.formats),
+        None,
         |line| {
             if line.starts_with("出错") || line.starts_with("跳过") || line.starts_with("警告") {
                 eprintln!("{line}");

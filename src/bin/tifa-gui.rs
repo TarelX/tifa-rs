@@ -200,7 +200,12 @@ fn collect_results(output_dir: &std::path::Path, since: std::time::SystemTime) -
         .join("\n")
 }
 
-fn worker(model_dir: PathBuf, job_rx: Receiver<Job>, event_tx: Sender<Event>) {
+fn worker(
+    model_dir: PathBuf,
+    job_rx: Receiver<Job>,
+    event_tx: Sender<Event>,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
     let config = BatchConfig {
         model_dir: model_dir.clone(),
         cpp_pinyin_dicts: None,
@@ -256,9 +261,11 @@ fn worker(model_dir: PathBuf, job_rx: Receiver<Job>, event_tx: Sender<Event>) {
                 &job.exts,
                 job.stat,
                 &job.formats,
+                Some(cancel.as_ref()),
                 log,
             ),
         };
+        cancel.store(false, std::sync::atomic::Ordering::Relaxed);
         match result {
             Ok(r) => {
                 let results = collect_results(&job.output, job_start);
@@ -283,7 +290,9 @@ fn main() -> eframe::Result<()> {
 
     let (job_tx, job_rx) = channel::<Job>();
     let (event_tx, event_rx) = channel::<Event>();
-    thread::spawn(move || worker(model_dir, job_rx, event_tx));
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let worker_cancel = cancel.clone();
+    thread::spawn(move || worker(model_dir, job_rx, event_tx, worker_cancel));
 
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../pic/tifa.png"))
         .ok()
@@ -331,6 +340,7 @@ fn main() -> eframe::Result<()> {
                 ready: false,
                 setup_error: None,
                 running: false,
+                cancel,
                 log: Vec::new(),
                 last_result: None,
                 result_text: String::new(),
@@ -394,6 +404,7 @@ struct App {
     ready: bool,
     setup_error: Option<String>,
     running: bool,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     log: Vec<String>,
     last_result: Option<(usize, usize, usize)>,
     result_text: String,
@@ -576,19 +587,23 @@ impl eframe::App for App {
             .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(20, 10)))
             .show(ctx, |ui| {
                 let can_run = self.ready && !self.running && !self.input.trim().is_empty();
-                let cta_text = if self.running {
-                    "对 齐 中 …"
-                } else if !self.ready {
-                    "模 型 加 载 中 …"
-                } else {
-                    "开 始 对 齐"
-                };
                 let width = ui.available_width();
-                if solid_button(ui, cta_text, width, 40.0, can_run, ACCENT, egui::Color32::WHITE)
-                    .clicked()
-                    && can_run
-                {
-                    self.start_job();
+                if self.running {
+                    let stop_color = egui::Color32::from_rgb(0xC9, 0x4F, 0x4F);
+                    if solid_button(ui, "停 止 对 齐", width, 40.0, true, stop_color, egui::Color32::WHITE)
+                        .clicked()
+                    {
+                        self.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                        self.log.push("正在停止…当前样本跑完后立即终止".into());
+                    }
+                } else {
+                    let cta_text = if !self.ready { "模 型 加 载 中 …" } else { "开 始 对 齐" };
+                    if solid_button(ui, cta_text, width, 40.0, can_run, ACCENT, egui::Color32::WHITE)
+                        .clicked()
+                        && can_run
+                    {
+                        self.start_job();
+                    }
                 }
             });
 
@@ -804,10 +819,10 @@ impl eframe::App for App {
                             egui::ScrollArea::vertical()
                                 .id_salt("paste_scroll")
                                 .max_height(110.0)
-                                .min_scrolled_height(110.0)
                                 .auto_shrink([false, false])
                                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
                                 .show(ui, |ui| {
+                                    ui.set_min_height(110.0);
                                     let w = ui.available_width();
                                     ui.add(
                                         egui::TextEdit::multiline(&mut self.lyrics)
@@ -852,10 +867,10 @@ impl eframe::App for App {
                             egui::ScrollArea::vertical()
                                 .id_salt("result_scroll")
                                 .max_height(110.0)
-                                .min_scrolled_height(110.0)
                                 .auto_shrink([false, false])
                                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
                                 .show(ui, |ui| {
+                                    ui.set_min_height(110.0);
                                     if self.result_text.is_empty() {
                                         ui.label(
                                             egui::RichText::new("对齐完成后显示 LRC 结果")

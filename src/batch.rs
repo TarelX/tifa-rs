@@ -258,7 +258,7 @@ pub fn run_batch(
     write_stats: bool,
     mut log: impl FnMut(String),
 ) -> Result<BatchResult> {
-    run_batch_formats(setup, options, input, output_dir, input_exts, write_stats, &OutputFormats::default(), &mut log)
+    run_batch_formats(setup, options, input, output_dir, input_exts, write_stats, &OutputFormats::default(), None, &mut log)
 }
 
 /// run_batch with explicit output-format selection.
@@ -271,6 +271,7 @@ pub fn run_batch_formats(
     input_exts: &[String],
     write_stats: bool,
     formats: &OutputFormats,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
     mut log: impl FnMut(String),
 ) -> Result<BatchResult> {
     let input_dir = if input.is_dir() {
@@ -286,7 +287,13 @@ pub fn run_batch_formats(
     let mut n_ok = 0usize;
     let mut n_skipped = 0usize;
 
+    let mut cancelled = false;
     for (identifier, audio_path) in &filemap {
+        if cancel.map(|c| c.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(false) {
+            cancelled = true;
+            log("已停止:取消剩余样本".to_string());
+            break;
+        }
         let result = process_sample(
             identifier,
             audio_path,
@@ -323,6 +330,7 @@ pub fn run_batch_formats(
         write_diagnosis(&stat_dir, &stats, &score_records)?;
     }
 
+    let _ = cancelled;
     Ok(BatchResult { ok: n_ok, skipped: n_skipped, total: filemap.len() })
 }
 
