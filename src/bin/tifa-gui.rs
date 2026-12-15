@@ -157,7 +157,7 @@ enum Event {
     SetupDone(Vec<String>),
     SetupError(String),
     Log(String),
-    JobDone { ok: usize, skipped: usize, total: usize },
+    JobDone { ok: usize, skipped: usize, total: usize, elapsed: f64 },
     Results(String),
     JobError(String),
 }
@@ -272,7 +272,8 @@ fn worker(
                 if !results.is_empty() {
                     let _ = tx.send(Event::Results(results));
                 }
-                let _ = tx.send(Event::JobDone { ok: r.ok, skipped: r.skipped, total: r.total });
+                let elapsed = job_start.elapsed().map(|d| d.as_secs_f64()).unwrap_or(0.0);
+                let _ = tx.send(Event::JobDone { ok: r.ok, skipped: r.skipped, total: r.total, elapsed });
             }
             Err(e) => {
                 let _ = tx.send(Event::JobError(format!("{e:#}")));
@@ -340,6 +341,7 @@ fn main() -> eframe::Result<()> {
                 ready: false,
                 setup_error: None,
                 running: false,
+                job_started: None,
                 cancel,
                 log: Vec::new(),
                 last_result: None,
@@ -404,6 +406,7 @@ struct App {
     ready: bool,
     setup_error: Option<String>,
     running: bool,
+    job_started: Option<std::time::Instant>,
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     log: Vec<String>,
     last_result: Option<(usize, usize, usize)>,
@@ -471,6 +474,7 @@ impl App {
             json: self.fmt_json,
         };
         self.running = true;
+        self.job_started = Some(std::time::Instant::now());
         self.last_result = None;
         self.result_text.clear();
         if inline_text.is_some() {
@@ -552,16 +556,22 @@ impl eframe::App for App {
                 Event::Results(text) => {
                     self.result_text = text;
                 }
-                Event::JobDone { ok, skipped, total } => {
+                Event::JobDone { ok, skipped, total, elapsed } => {
                     self.running = false;
+                    self.job_started = None;
                     self.last_result = Some((ok, skipped, total));
-                    self.log.push(format!("完成: {ok} 成功,{skipped} 跳过,共 {total}"));
+                    self.log.push(format!("完成: {ok} 成功,{skipped} 跳过,共 {total},总用时 {elapsed:.1} 秒"));
                 }
                 Event::JobError(e) => {
                     self.running = false;
+                    self.job_started = None;
                     self.log.push(format!("任务出错: {e}"));
                 }
             }
+        }
+
+        if self.running {
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
 
         // Dev autorun: fire one job as soon as the model is ready.
@@ -630,7 +640,12 @@ impl eframe::App for App {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if self.running {
                             ui.spinner();
-                            ui.label(egui::RichText::new("对齐中…").size(11.5).color(ACCENT));
+                            let secs = self.job_started.map(|t| t.elapsed().as_secs()).unwrap_or(0);
+                            ui.label(
+                                egui::RichText::new(format!("对齐中… {secs}s"))
+                                    .size(11.5)
+                                    .color(ACCENT),
+                            );
                         } else if self.ready {
                             ui.label(egui::RichText::new("● 模型就绪").size(11.5).color(ACCENT));
                         } else if self.setup_error.is_some() {

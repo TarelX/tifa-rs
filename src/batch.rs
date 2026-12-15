@@ -294,6 +294,7 @@ pub fn run_batch_formats(
             log("已停止:取消剩余样本".to_string());
             break;
         }
+        let sample_start = std::time::Instant::now();
         let result = process_sample(
             identifier,
             audio_path,
@@ -311,7 +312,11 @@ pub fn run_batch_formats(
                 if let Some(scores) = score_json(&output) {
                     score_records.push(scores);
                 }
-                log(format!("完成 {identifier}(一致度 {:.3})", output.agreement));
+                log(format!(
+                    "完成 {identifier}(一致度 {:.3},用时 {:.1} 秒)",
+                    output.agreement,
+                    sample_start.elapsed().as_secs_f64()
+                ));
             }
             Ok(None) => {
                 n_skipped += 1;
@@ -387,6 +392,7 @@ pub fn run_single_job(
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| "output".to_string());
+    let sample_start = std::time::Instant::now();
     let result = run_single_text(
         &identifier,
         audio_path,
@@ -407,7 +413,11 @@ pub fn run_single_job(
             if let Some(scores) = score_json(&output) {
                 score_records.push(scores);
             }
-            log(format!("完成 {identifier}(一致度 {:.3})", output.agreement));
+            log(format!(
+                "完成 {identifier}(一致度 {:.3},用时 {:.1} 秒)",
+                output.agreement,
+                sample_start.elapsed().as_secs_f64()
+            ));
         }
         Ok(None) => {
             n_skipped += 1;
