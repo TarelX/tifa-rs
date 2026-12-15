@@ -6,9 +6,11 @@ edition = "2024"
 [dependencies]
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
+eframe = { version = "0.31.1", default-features = false, features = ["glow", "default_fonts"] }
 ndarray = "0.17.2"
 ort = { version = "2.0.0-rc.15", features = ["load-dynamic", "directml"] }
 rayon = "1.12.0"
+rfd = "0.15.4"
 rubato = { version = "0.16", features = ["fft_resampler"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.157"

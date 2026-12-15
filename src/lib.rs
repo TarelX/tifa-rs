@@ -1,4 +1,5 @@
 pub mod audio;
+pub mod batch;
 pub mod builder;
 pub mod dp;
 pub mod encoding;

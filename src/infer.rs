@@ -19,6 +19,7 @@ use crate::textgrid::{assemble_textgrid, write_textgrid, Assembly, SampleResult,
 use crate::viterbi::{decode_flat_single, gap_allowed_from_groups};
 use crate::vocabulary::Vocabulary;
 
+#[derive(Clone)]
 pub struct InferOptions {
     pub languages: Vec<String>,
     pub default_language: Option<String>,

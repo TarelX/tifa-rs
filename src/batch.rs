@@ -1,0 +1,308 @@
+//! Batch inference driver shared by the CLI and the GUI.
+//!
+//! Owns ONNX runtime/deployment setup, transcript resolution and the
+//! per-sample processing loop with a log callback.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+
+use crate::builder::build_pipeline;
+use crate::encoding::OovHandling;
+use crate::g2p::G2PPipeline;
+use crate::infer::{encode_text, infer_one, prepare_audio, InferOptions, SampleOutput};
+use crate::onnx::{init_runtime, OnnxDeployment};
+use crate::textgrid::SkipHandling;
+use crate::vocabulary::Vocabulary;
+
+pub struct BatchConfig {
+    pub model_dir: PathBuf,
+    pub cpp_pinyin_dicts: Option<PathBuf>,
+    pub onnxruntime_dir: Option<PathBuf>,
+    pub languages: Vec<String>,
+    pub default_language: Option<String>,
+    pub oov_handling: OovHandling,
+    pub skip_handling: SkipHandling,
+    pub skip_penalty: f32,
+    pub grouped: bool,
+    pub fill: String,
+}
+
+pub struct Setup {
+    pub deploy: OnnxDeployment,
+    pub vocabulary: Vocabulary,
+    pub pipeline: G2PPipeline,
+    pub options: InferOptions,
+    pub warnings: Vec<String>,
+}
+
+/// Load ONNX runtime, deployment graphs and the G2P pipeline (~2-3 s).
+pub fn setup(config: &BatchConfig) -> Result<Setup> {
+    let environment = init_runtime(config.onnxruntime_dir.as_deref())?;
+    let deploy = OnnxDeployment::load(&config.model_dir, environment.clone())?;
+    let vocabulary = Vocabulary::from_file(&config.model_dir.join("vocabulary.json"))?;
+    let cpp_dir = config.cpp_pinyin_dicts.clone().or_else(|| {
+        let candidate = config.model_dir.join("assets").join("cpp-pinyin");
+        candidate.is_dir().then_some(candidate)
+    });
+    let (pipeline, warnings) =
+        build_pipeline(&config.model_dir, cpp_dir.as_deref(), &environment)?;
+    let options = InferOptions {
+        languages: config.languages.clone(),
+        default_language: config.default_language.clone(),
+        oov_handling: config.oov_handling,
+        skip_handling: config.skip_handling,
+        skip_penalty: config.skip_penalty,
+        grouped: config.grouped,
+        fill: config.fill.clone(),
+        label_language: config.default_language.clone(),
+    };
+    Ok(Setup { deploy, vocabulary, pipeline, options, warnings })
+}
+
+/// Resolve audio inputs: single file or recursive directory scan.
+pub fn parse_filemap(path: &Path, exts: &[String]) -> Result<Vec<(String, PathBuf)>> {
+    let mut out = Vec::new();
+    if path.is_file() {
+        out.push((path.file_stem().unwrap().to_string_lossy().to_string(), path.to_path_buf()));
+    } else if path.is_dir() {
+        let mut entries: Vec<PathBuf> = Vec::new();
+        for entry in walkdir(path) {
+            if entry.is_file() {
+                if let Some(ext) = entry.extension().and_then(|e| e.to_str()) {
+                    if exts.iter().any(|x| x.eq_ignore_ascii_case(ext)) {
+                        entries.push(entry);
+                    }
+                }
+            }
+        }
+        entries.sort();
+        if entries.is_empty() {
+            anyhow::bail!("No audio files found in directory: {}", path.display());
+        }
+        for f in entries {
+            let rel = f.strip_prefix(path).unwrap().with_extension("");
+            out.push((rel.to_string_lossy().replace('\\', "/"), f));
+        }
+    } else {
+        anyhow::bail!("Input path does not exist: {}", path.display());
+    }
+    Ok(out)
+}
+
+fn walkdir(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else {
+                    out.push(p);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Transcript resolution order: .txt then .lab (PFML out of scope).
+fn find_transcript(input_dir: &Path, identifier: &str) -> Option<PathBuf> {
+    for ext in ["txt", "lab"] {
+        let candidate = input_dir.join(format!("{identifier}.{ext}"));
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+pub fn process_sample(
+    identifier: &str,
+    audio_path: &Path,
+    input_dir: &Path,
+    output_dir: &Path,
+    setup: &Setup,
+    options: &InferOptions,
+    log: &mut dyn FnMut(String),
+) -> Result<Option<SampleOutput>> {
+    let Some(transcript_path) = find_transcript(input_dir, identifier) else {
+        log(format!("skip    {identifier}: no transcript (.txt/.lab) found"));
+        return Ok(None);
+    };
+    let text = std::fs::read_to_string(&transcript_path)
+        .with_context(|| format!("reading {}", transcript_path.display()))?;
+    if text.trim().is_empty() {
+        log(format!("skip    {identifier}: empty transcript"));
+        return Ok(None);
+    }
+
+    let grids = match encode_text(&setup.pipeline, &setup.vocabulary, &text, options) {
+        Ok(g) => g,
+        Err(e) => {
+            log(format!("skip    {identifier}: {e:#}"));
+            return Ok(None);
+        }
+    };
+    if grids.candidates.is_empty() {
+        log(format!("skip    {identifier}: no valid words after encoding"));
+        return Ok(None);
+    }
+
+    let (waveform, _duration) = prepare_audio(audio_path, setup.deploy.config.samplerate)?;
+    let output = infer_one(
+        &setup.deploy,
+        &setup.vocabulary,
+        &grids,
+        &waveform,
+        options,
+        identifier,
+    )?;
+    for warning in &output.warnings {
+        log(format!("warning {identifier}: {warning}"));
+    }
+    let Some(textgrid) = output.textgrid.clone() else {
+        return Ok(None);
+    };
+    let out_path = output_dir.join(format!("{identifier}.TextGrid"));
+    if let Some(parent) = out_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&out_path, textgrid)?;
+    Ok(Some(output))
+}
+
+pub struct BatchResult {
+    pub ok: usize,
+    pub skipped: usize,
+    pub total: usize,
+}
+
+/// Run a batch of samples; `log` receives human-readable progress lines.
+pub fn run_batch(
+    setup: &Setup,
+    options: &InferOptions,
+    input: &Path,
+    output_dir: &Path,
+    input_exts: &[String],
+    write_stats: bool,
+    mut log: impl FnMut(String),
+) -> Result<BatchResult> {
+    let input_dir = if input.is_dir() {
+        input.to_path_buf()
+    } else {
+        input.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("."))
+    };
+    std::fs::create_dir_all(output_dir)?;
+    let filemap = parse_filemap(input, input_exts)?;
+
+    let mut stats: Vec<serde_json::Value> = Vec::new();
+    let mut score_records: Vec<serde_json::Value> = Vec::new();
+    let mut n_ok = 0usize;
+    let mut n_skipped = 0usize;
+
+    for (identifier, audio_path) in &filemap {
+        let result = process_sample(
+            identifier,
+            audio_path,
+            &input_dir,
+            output_dir,
+            setup,
+            options,
+            &mut log,
+        );
+        match result {
+            Ok(Some(output)) => {
+                n_ok += 1;
+                stats.push(serde_json::json!({
+                    "identifier": output.identifier,
+                    "agreement": output.agreement,
+                    "confidence": output.confidence,
+                    "determinacy": output.determinacy,
+                    "monotonicity": output.monotonicity,
+                    "num_frames": output.num_frames,
+                    "num_tokens": output.num_tokens,
+                    "num_skipped_tokens": output.num_skipped_tokens,
+                }));
+                if !output.word_scores.is_empty() {
+                    score_records.push(serde_json::json!({
+                        "identifier": output.identifier,
+                        "words": output.word_scores.iter().map(|w| serde_json::json!({
+                            "index": w.index,
+                            "text": w.text,
+                            "chosen": w.chosen,
+                            "alternatives": w.alternatives.iter().map(|(c, scripts, phones, score)| {
+                                serde_json::json!({
+                                    "index": c,
+                                    "scripts": scripts,
+                                    "phones": phones,
+                                    "score": score,
+                                })
+                            }).collect::<Vec<_>>(),
+                        })).collect::<Vec<_>>(),
+                    }));
+                }
+                log(format!("ok      {identifier} (agreement {:.3})", output.agreement));
+            }
+            Ok(None) => {
+                n_skipped += 1;
+                log(format!("skip    {identifier}"));
+            }
+            Err(e) => {
+                n_skipped += 1;
+                log(format!("error   {identifier}: {e:#}"));
+            }
+        }
+    }
+
+    if write_stats && !stats.is_empty() {
+        let stat_dir = output_dir.join("statistics");
+        std::fs::create_dir_all(&stat_dir)?;
+        write_diagnosis(&stat_dir, &stats, &score_records)?;
+    }
+
+    Ok(BatchResult { ok: n_ok, skipped: n_skipped, total: filemap.len() })
+}
+
+/// diagnosis.json + scores.json with Python-compatible worst-first ordering.
+pub fn write_diagnosis(
+    stat_dir: &Path,
+    stats: &[serde_json::Value],
+    score_records: &[serde_json::Value],
+) -> Result<()> {
+    let metric_keys = ["agreement", "confidence", "determinacy", "monotonicity"];
+    let mut ranks: std::collections::HashMap<String, std::collections::HashMap<String, usize>> =
+        std::collections::HashMap::new();
+    for key in metric_keys {
+        let mut order: Vec<usize> = (0..stats.len()).collect();
+        order.sort_by(|&a, &b| {
+            let va = stats[a][key].as_f64().unwrap_or(0.0);
+            let vb = stats[b][key].as_f64().unwrap_or(0.0);
+            va.partial_cmp(&vb).unwrap()
+        });
+        let mut rank_map = std::collections::HashMap::new();
+        for (rank, &idx) in order.iter().enumerate() {
+            let id = stats[idx]["identifier"].as_str().unwrap_or("").to_string();
+            rank_map.insert(id, rank);
+        }
+        ranks.insert(key.to_string(), rank_map);
+    }
+    let mut indexed: Vec<(usize, &serde_json::Value)> = stats.iter().enumerate().collect();
+    indexed.sort_by_key(|(_, rc)| {
+        let id = rc["identifier"].as_str().unwrap_or("");
+        let skipped = rc["num_skipped_tokens"].as_i64().unwrap_or(0);
+        let rank_tuple: Vec<usize> = metric_keys
+            .iter()
+            .map(|k| ranks[*k].get(id).copied().unwrap_or(0))
+            .collect();
+        let min_rank = rank_tuple.iter().copied().min().unwrap_or(0);
+        (-skipped, min_rank, rank_tuple)
+    });
+    let sorted: Vec<serde_json::Value> =
+        indexed.into_iter().map(|(_, rc)| rc.clone()).collect();
+    std::fs::write(stat_dir.join("diagnosis.json"), serde_json::to_string_pretty(&sorted)?)?;
+    std::fs::write(stat_dir.join("scores.json"), serde_json::to_string_pretty(&score_records)?)?;
+    Ok(())
+}
