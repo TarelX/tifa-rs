@@ -22,7 +22,7 @@ jobs:
       - name: Fetch ONNX Runtime dylib (same source/version as the Windows package)
         run: |
           python3 -m venv /tmp/ortenv
-          /tmp/ortenv/bin/pip install -q onnxruntime==1.32.0
+          /tmp/ortenv/bin/pip install -q onnxruntime  # unpinned: load-dynamic is API-compatible across ORT versions
           DYLIB=$(find /tmp/ortenv -name "libonnxruntime*.dylib" ! -name "*providers*" | head -1)
           test -n "$DYLIB" || { echo "dylib not found"; exit 1; }
           mkdir -p build/ort
