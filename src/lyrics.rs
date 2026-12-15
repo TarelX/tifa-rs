@@ -99,28 +99,13 @@ fn lrc_ts(t: f64) -> String {
     format!("[{minutes:02}:{seconds:02}.{centi:02}]")
 }
 
-fn inline_ts(t: f64) -> String {
-    let cs = (t * 100.0).round() as u64;
-    let minutes = cs / 6000;
-    let seconds = (cs % 6000) / 100;
-    let centi = cs % 100;
-    format!("<{minutes:02}:{seconds:02}.{centi:02}>")
-}
-
-/// Enhanced LRC: line-start tag, then `<ts>word` inline tags per token.
-/// Words are space-separated; Chinese characters need no separator.
+/// Standard LRC: one `[mm:ss.xx]line` per lyric line, verbatim text.
+/// Per-character timings live in the JSON export.
 pub fn write_lrc(lines: &[TimedLine]) -> String {
     let mut out = String::new();
     for line in lines {
         out.push_str(&lrc_ts(line.start));
-        for tok in &line.tokens {
-            out.push_str(&inline_ts(tok.start));
-            out.push_str(&tok.text);
-            // Separate consecutive latin words; CJK needs no spaces.
-            if tok.text.chars().last().is_some_and(|c| c.is_ascii_alphanumeric()) {
-                out.push(' ');
-            }
-        }
+        out.push_str(&line.text);
         out.push('\n');
     }
     out
@@ -270,6 +255,6 @@ mod tests {
             end: 1.5,
         }];
         let lrc = write_lrc(&lines);
-        assert_eq!(lrc, "[00:00.50]<00:00.50>你<00:01.00>好\n");
+        assert_eq!(lrc, "[00:00.50]你好\n");
     }
 }
