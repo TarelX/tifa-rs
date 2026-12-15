@@ -134,12 +134,27 @@ pub fn process_sample(
     };
     let text = std::fs::read_to_string(&transcript_path)
         .with_context(|| format!("reading {}", transcript_path.display()))?;
+    run_single_text(identifier, audio_path, &text, output_dir, setup, options, log)
+}
+
+/// Align one audio file against transcript text passed directly (no .txt
+/// lookup) — used by the GUI paste-lyrics mode. Everything else matches
+/// `process_sample` exactly.
+pub fn run_single_text(
+    identifier: &str,
+    audio_path: &Path,
+    text: &str,
+    output_dir: &Path,
+    setup: &Setup,
+    options: &InferOptions,
+    log: &mut dyn FnMut(String),
+) -> Result<Option<SampleOutput>> {
     if text.trim().is_empty() {
         log(format!("skip    {identifier}: empty transcript"));
         return Ok(None);
     }
 
-    let grids = match encode_text(&setup.pipeline, &setup.vocabulary, &text, options) {
+    let grids = match encode_text(&setup.pipeline, &setup.vocabulary, text, options) {
         Ok(g) => g,
         Err(e) => {
             log(format!("skip    {identifier}: {e:#}"));
@@ -227,33 +242,9 @@ pub fn run_batch(
         match result {
             Ok(Some(output)) => {
                 n_ok += 1;
-                stats.push(serde_json::json!({
-                    "identifier": output.identifier,
-                    "agreement": output.agreement,
-                    "confidence": output.confidence,
-                    "determinacy": output.determinacy,
-                    "monotonicity": output.monotonicity,
-                    "num_frames": output.num_frames,
-                    "num_tokens": output.num_tokens,
-                    "num_skipped_tokens": output.num_skipped_tokens,
-                }));
-                if !output.word_scores.is_empty() {
-                    score_records.push(serde_json::json!({
-                        "identifier": output.identifier,
-                        "words": output.word_scores.iter().map(|w| serde_json::json!({
-                            "index": w.index,
-                            "text": w.text,
-                            "chosen": w.chosen,
-                            "alternatives": w.alternatives.iter().map(|(c, scripts, phones, score)| {
-                                serde_json::json!({
-                                    "index": c,
-                                    "scripts": scripts,
-                                    "phones": phones,
-                                    "score": score,
-                                })
-                            }).collect::<Vec<_>>(),
-                        })).collect::<Vec<_>>(),
-                    }));
+                stats.push(stat_json(&output));
+                if let Some(scores) = score_json(&output) {
+                    score_records.push(scores);
                 }
                 log(format!("ok      {identifier} (agreement {:.3})", output.agreement));
             }
@@ -275,6 +266,95 @@ pub fn run_batch(
     }
 
     Ok(BatchResult { ok: n_ok, skipped: n_skipped, total: filemap.len() })
+}
+
+fn stat_json(output: &SampleOutput) -> serde_json::Value {
+    serde_json::json!({
+        "identifier": output.identifier,
+        "agreement": output.agreement,
+        "confidence": output.confidence,
+        "determinacy": output.determinacy,
+        "monotonicity": output.monotonicity,
+        "num_frames": output.num_frames,
+        "num_tokens": output.num_tokens,
+        "num_skipped_tokens": output.num_skipped_tokens,
+    })
+}
+
+fn score_json(output: &SampleOutput) -> Option<serde_json::Value> {
+    if output.word_scores.is_empty() {
+        return None;
+    }
+    Some(serde_json::json!({
+        "identifier": output.identifier,
+        "words": output.word_scores.iter().map(|w| serde_json::json!({
+            "index": w.index,
+            "text": w.text,
+            "chosen": w.chosen,
+            "alternatives": w.alternatives.iter().map(|(c, scripts, phones, score)| {
+                serde_json::json!({
+                    "index": c,
+                    "scripts": scripts,
+                    "phones": phones,
+                    "score": score,
+                })
+            }).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
+    }))
+}
+
+/// Single-sample job with inline transcript text (GUI paste mode).
+/// Writes TextGrid/LRC/JSON plus optional statistics, mirroring run_batch.
+pub fn run_single_job(
+    setup: &Setup,
+    options: &InferOptions,
+    audio_path: &Path,
+    text: &str,
+    output_dir: &Path,
+    write_stats: bool,
+    mut log: impl FnMut(String),
+) -> Result<BatchResult> {
+    std::fs::create_dir_all(output_dir)?;
+    let identifier = audio_path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "output".to_string());
+    let result = run_single_text(
+        &identifier,
+        audio_path,
+        text,
+        output_dir,
+        setup,
+        options,
+        &mut log,
+    );
+    let (mut n_ok, mut n_skipped) = (0usize, 0usize);
+    let mut stats = Vec::new();
+    let mut score_records = Vec::new();
+    match result {
+        Ok(Some(output)) => {
+            n_ok += 1;
+            stats.push(stat_json(&output));
+            if let Some(scores) = score_json(&output) {
+                score_records.push(scores);
+            }
+            log(format!("ok      {identifier} (agreement {:.3})", output.agreement));
+        }
+        Ok(None) => {
+            n_skipped += 1;
+            log(format!("skip    {identifier}"));
+        }
+        Err(e) => {
+            n_skipped += 1;
+            log(format!("error   {identifier}: {e:#}"));
+        }
+    }
+    if write_stats && !stats.is_empty() {
+        let stat_dir = output_dir.join("statistics");
+        std::fs::create_dir_all(&stat_dir)?;
+        write_diagnosis(&stat_dir, &stats, &score_records)?;
+    }
+    Ok(BatchResult { ok: n_ok, skipped: n_skipped, total: 1 })
 }
 
 /// diagnosis.json + scores.json with Python-compatible worst-first ordering.

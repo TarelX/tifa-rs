@@ -386,7 +386,7 @@ pub fn infer_one(
     for (i, &(s, e)) in result.spans.iter().enumerate() {
         if s >= e {
             warnings.push(format!(
-                "Skipped state encountered in '{identifier}', idx {i}: {} [{s}, {e}]",
+                "Skipped state encountered in '{identifier}', idx {i}: {} [{s:.3}, {e:.3}]",
                 result.phonemes.get(i).cloned().unwrap_or_default()
             ));
         }
